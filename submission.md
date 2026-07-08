@@ -45,3 +45,45 @@ How I found the root cause:
 The root cause:
 
 My fix and side-effect check:
+
+### Issue #1: My listening streak keeps resetting
+
+How I reproduced it:
+I reproduced the bug by using the streak test case for a user who listens on Saturday and then listens again on Sunday. I called `update_listening_streak()` with a Saturday datetime first, then with the following Sunday datetime. Before the fix, the streak stayed at `1` instead of increasing to `2`.
+
+How I found the root cause:
+I traced the feature from `POST /songs/<song_id>/listen` in `routes/songs.py` to `record_listening_event()` and then `update_listening_streak()` in `services/streak_service.py`. The suspicious logic was the condition that checked whether exactly one day had passed, but also excluded Sundays.
+
+The root cause:
+The code only incremented the streak when `days_since_last == 1 and today.weekday() != 6`. In Python, `weekday()` returns `6` for Sunday, so listening on Sunday after listening on Saturday was treated like a broken streak even though it was a consecutive calendar day.
+
+My fix and side-effect check:
+I removed the Sunday exclusion and changed the condition to increment whenever `days_since_last == 1`. I checked that same-day listening still does not double count, skipped days still reset the streak, and the test suite passes.
+
+### Issue #3: The same song keeps showing up twice in search
+
+How I reproduced it:
+I reproduced the bug by searching for a song that has multiple tags, such as "Crown Heights Anthem". The seed data and tests create songs with multiple entries in the `song_tags` association table. Before the fix, the search query could return the same song more than once because the query joined against the tags table.
+
+How I found the root cause:
+I traced the search endpoint from `GET /songs/search?q=...` in `routes/songs.py` to `search_songs()` in `services/search_service.py`. The search function queried `Song` but also performed an `outerjoin()` against `song_tags`, even though the search filter only checked song title and artist. That made the join unnecessary and suspicious.
+
+The root cause:
+The search query joined `Song` to `song_tags`, which can create multiple database rows for the same song when a song has multiple tags. Since the search was not actually filtering by tag, the join only increased the chance of duplicate song results without adding useful behavior.
+
+My fix and side-effect check:
+I removed the unnecessary `song_tags` join and added `.distinct()` to make the search result unique by song. I checked that songs with no tags, one tag, and multiple tags still appear correctly, and that searches with no match still return an empty list. The full test suite passes.
+
+### Issue #5: The last song in a playlist never shows up
+
+How I reproduced it:
+I reproduced the bug by creating a playlist with five ordered songs and calling `get_playlist_songs()`. Before the fix, the function returned only four songs. The missing song was always the final song in the playlist order.
+
+How I found the root cause:
+I traced the playlist endpoint from `GET /playlists/<playlist_id>/songs` in `routes/playlists.py` to `get_playlist_songs()` in `services/playlist_service.py`. The database query correctly loaded the songs ordered by `playlist_entries.position`, so I looked at the return value. The function returned `songs[:-1]`, which intentionally slices off the last item.
+
+The root cause:
+The query was correct, but the return statement used Python slicing that excluded the final list element. `songs[:-1]` means "all songs except the last one", so every playlist response dropped the last song even though it existed in the database.
+
+My fix and side-effect check:
+I changed the return statement to serialize all songs with `songs` instead of `songs[:-1]`. I checked that a five-song playlist now returns all five songs in order, and that an empty playlist still returns an empty list. The full test suite passes.
